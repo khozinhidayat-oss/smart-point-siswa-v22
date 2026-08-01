@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { UserRole } from '../types';
-import { getMajors, saveMajor, deleteMajor, getStudents, logActivity } from '../utils/storage';
-import { Layers, Plus, Edit3, Trash2, X } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { UserRole, MajorItem } from '../types';
+import { getMajors, getStudents, logActivity } from '../utils/storage';
+import { ApiService } from '../services/api';
+import { Layers, Plus, Edit3, Trash2, X, Loader2 } from 'lucide-react';
 import { SweetAlertModal, AlertType } from '../components/SweetAlertModal';
 
 interface MajorsViewProps {
@@ -10,7 +11,9 @@ interface MajorsViewProps {
 }
 
 export const MajorsView: React.FC<MajorsViewProps> = ({ role, userName }) => {
-  const [majors, setMajors] = useState(getMajors());
+  const [majors, setMajors] = useState<MajorItem[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const students = getStudents();
   const isAdmin = role === 'admin';
 
@@ -34,7 +37,26 @@ export const MajorsView: React.FC<MajorsViewProps> = ({ role, userName }) => {
     onConfirm: () => {}
   });
 
-  const refresh = () => setMajors(getMajors());
+  const fetchMajors = async () => {
+    setIsLoading(true);
+    try {
+      const res = await ApiService.getMajors();
+      if (res.success && Array.isArray(res.data)) {
+        setMajors(res.data);
+      } else {
+        setMajors(getMajors());
+      }
+    } catch (e) {
+      console.error('Error fetching majors:', e);
+      setMajors(getMajors());
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchMajors();
+  }, []);
 
   const handleOpenAdd = () => {
     setEditingId(null);
@@ -43,54 +65,99 @@ export const MajorsView: React.FC<MajorsViewProps> = ({ role, userName }) => {
     setIsFormOpen(true);
   };
 
-  const handleOpenEdit = (m: any) => {
+  const handleOpenEdit = (m: MajorItem) => {
     setEditingId(m.id);
     setName(m.name);
-    setDescription(m.description);
+    setDescription(m.description || '');
     setIsFormOpen(true);
   };
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (isSaving || !name.trim()) return;
 
-    saveMajor({
-      id: editingId || undefined,
-      name: name.trim(),
-      description: description.trim()
-    });
+    setIsSaving(true);
+    try {
+      const res = await ApiService.saveMajor({
+        id: editingId || undefined,
+        name: name.trim(),
+        description: description.trim()
+      });
 
-    logActivity(userName, role, editingId ? 'EDIT_JURUSAN' : 'TAMBAH_JURUSAN', `Jurusan: ${name}`);
-    setIsFormOpen(false);
-    refresh();
-
-    setAlertState({
-      isOpen: true,
-      type: 'success',
-      title: 'Berhasil!',
-      message: `Data jurusan ${name} berhasil disimpan.`,
-      onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-    });
+      if (res.success) {
+        logActivity(userName, role, editingId ? 'EDIT_JURUSAN' : 'TAMBAH_JURUSAN', `Jurusan: ${name}`);
+        setIsFormOpen(false);
+        await fetchMajors();
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Berhasil!',
+          message: res.message || `Data jurusan ${name} berhasil disimpan ke Google Spreadsheet.`,
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Menyimpan!',
+          message: res.message || 'Gagal menyimpan data jurusan ke Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      }
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        type: 'error',
+        title: 'Kesalahan Sistem',
+        message: err.message || 'Gagal terhubung ke backend.',
+        onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDelete = (m: any) => {
+  const handleDelete = (m: MajorItem) => {
     setAlertState({
       isOpen: true,
       type: 'warning',
       title: 'Hapus Jurusan?',
-      message: `Apakah Anda yakin ingin menghapus jurusan ${m.name}?`,
+      message: `Apakah Anda yakin ingin menghapus jurusan ${m.name} dari database Google Spreadsheet?`,
       showCancel: true,
-      onConfirm: () => {
-        deleteMajor(m.id);
-        logActivity(userName, role, 'HAPUS_JURUSAN', `Jurusan: ${m.name}`);
-        refresh();
-        setAlertState({
-          isOpen: true,
-          type: 'success',
-          title: 'Terhapus!',
-          message: 'Data jurusan berhasil dihapus.',
-          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-        });
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          const res = await ApiService.deleteMajor(m.id);
+          if (res.success) {
+            logActivity(userName, role, 'HAPUS_JURUSAN', `Jurusan: ${m.name}`);
+            await fetchMajors();
+            setAlertState({
+              isOpen: true,
+              type: 'success',
+              title: 'Terhapus!',
+              message: res.message || 'Data jurusan berhasil dihapus dari Google Spreadsheet.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          } else {
+            setAlertState({
+              isOpen: true,
+              type: 'error',
+              title: 'Gagal Menghapus!',
+              message: res.message || 'Gagal menghapus jurusan dari Google Apps Script.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          }
+        } catch (err: any) {
+          setAlertState({
+            isOpen: true,
+            type: 'error',
+            title: 'Kesalahan Sistem',
+            message: err.message || 'Gagal terhubung ke backend.',
+            onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+          });
+        } finally {
+          setIsLoading(false);
+        }
       }
     });
   };
@@ -119,75 +186,79 @@ export const MajorsView: React.FC<MajorsViewProps> = ({ role, userName }) => {
         )}
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {majors.map(m => {
-          const studentCount = students.filter(s => s.majorName === m.name).length;
-          return (
-            <div key={m.id} className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-xs flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between">
-                  <h3 className="font-extrabold text-base text-slate-800 dark:text-white">{m.name}</h3>
-                  <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-bold">
-                    {studentCount} Siswa
-                  </span>
+      {isLoading ? (
+        <div className="p-12 text-center text-slate-400">
+          <Loader2 className="w-8 h-8 animate-spin mx-auto mb-2 text-blue-600" />
+          <p className="font-bold text-xs">Memuat data jurusan dari Google Spreadsheet...</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {majors.map(m => {
+            const studentCount = students.filter(s => s.majorName === m.name).length;
+            return (
+              <div key={m.id} className="bg-white dark:bg-slate-800 p-5 rounded-2xl border border-slate-100 dark:border-slate-700 shadow-xs flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-extrabold text-base text-slate-800 dark:text-white">{m.name}</h3>
+                    <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 rounded-lg text-xs font-bold">
+                      {studentCount} Siswa
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400 mt-2">{m.description || 'Tidak ada deskripsi.'}</p>
                 </div>
-                <p className="text-xs text-slate-400 mt-2">{m.description || 'Tidak ada deskripsi.'}</p>
+
+                {isAdmin && (
+                  <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-700 flex justify-end gap-2">
+                    <button
+                      onClick={() => handleOpenEdit(m)}
+                      className="px-3 py-1.5 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      onClick={() => handleDelete(m)}
+                      className="px-3 py-1.5 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
+                    >
+                      Hapus
+                    </button>
+                  </div>
+                )}
               </div>
+            );
+          })}
+        </div>
+      )}
 
-              {isAdmin && (
-                <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-700 flex justify-end gap-2">
-                  <button
-                    onClick={() => handleOpenEdit(m)}
-                    className="px-3 py-1.5 text-xs font-bold text-amber-700 bg-amber-50 hover:bg-amber-100 rounded-lg"
-                  >
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => handleDelete(m)}
-                    className="px-3 py-1.5 text-xs font-bold text-red-700 bg-red-50 hover:bg-red-100 rounded-lg"
-                  >
-                    Hapus
-                  </button>
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
-
+      {/* FORM MODAL */}
       {isFormOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs">
           <div className="bg-white dark:bg-slate-800 rounded-3xl shadow-2xl max-w-md w-full overflow-hidden border border-slate-100 dark:border-slate-700">
-            <div className="p-6 bg-slate-900 text-white flex items-center justify-between">
-              <h3 className="font-bold text-base flex items-center gap-2">
-                <Layers className="w-5 h-5 text-blue-400" />
-                <span>{editingId ? 'Edit Jurusan' : 'Tambah Jurusan Baru'}</span>
-              </h3>
+            <div className="p-5 bg-slate-900 text-white flex items-center justify-between">
+              <h3 className="font-extrabold text-sm">{editingId ? 'Edit Jurusan' : 'Tambah Jurusan Baru'}</h3>
               <button onClick={() => setIsFormOpen(false)} className="text-slate-400 hover:text-white">
                 <X className="w-5 h-5" />
               </button>
             </div>
-
             <form onSubmit={handleSave} className="p-6 space-y-4 text-xs">
               <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Nama Jurusan *</label>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Nama Jurusan</label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={e => setName(e.target.value)}
-                  placeholder="Contoh: RPL atau MIPA"
+                  placeholder="Contoh: Teknik Komputer dan Jaringan"
                   className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl font-bold dark:text-white"
                 />
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Deskripsi Keterangan</label>
+                <label className="block font-bold text-slate-700 dark:text-slate-300 mb-1">Deskripsi</label>
                 <textarea
-                  rows={2}
+                  rows={3}
                   value={description}
                   onChange={e => setDescription(e.target.value)}
-                  placeholder="Keterangan singkat jurusan"
+                  placeholder="Deskripsi singkat jurusan..."
                   className="w-full p-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl dark:text-white"
                 />
               </div>
@@ -196,15 +267,23 @@ export const MajorsView: React.FC<MajorsViewProps> = ({ role, userName }) => {
                 <button
                   type="button"
                   onClick={() => setIsFormOpen(false)}
-                  className="px-4 py-2 text-slate-600 bg-slate-100 rounded-xl"
+                  className="px-4 py-2 text-slate-600 bg-slate-100 rounded-xl font-bold"
                 >
                   Batal
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-600/30"
+                  disabled={isSaving}
+                  className="px-5 py-2 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-600/30 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
-                  Simpan Jurusan
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Menyimpan...</span>
+                    </>
+                  ) : (
+                    <span>Simpan</span>
+                  )}
                 </button>
               </div>
             </form>
@@ -217,8 +296,11 @@ export const MajorsView: React.FC<MajorsViewProps> = ({ role, userName }) => {
         type={alertState.type}
         title={alertState.title}
         message={alertState.message}
-        showCancel={alertState.showCancel}
-        onConfirm={alertState.onConfirm}
+        showCancelButton={alertState.showCancel}
+        onConfirm={() => {
+          alertState.onConfirm();
+          setAlertState(prev => ({ ...prev, isOpen: false }));
+        }}
         onCancel={() => setAlertState(prev => ({ ...prev, isOpen: false }))}
       />
     </div>

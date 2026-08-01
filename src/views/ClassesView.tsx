@@ -1,10 +1,11 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { UserRole, ClassItem } from '../types';
 import { 
-  getClasses, saveClass, deleteClass, importClassesBatch, 
+  getClasses, saveClass, deleteClass, importClassesBatch,
   getStudents, getMajors, logActivity 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { 
   GraduationCap, Plus, FileSpreadsheet, Download, Upload, RefreshCw, 
   Search, Filter, Edit3, Trash2, X, CheckCircle, AlertTriangle, 
@@ -30,12 +31,37 @@ interface ParsedImportRow {
 }
 
 export const ClassesView: React.FC<ClassesViewProps> = ({ role, userName }) => {
-  const [classes, setClasses] = useState<ClassItem[]>(getClasses());
+  const [classes, setClasses] = useState<ClassItem[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const students = getStudents();
   const majors = getMajors();
   const isAdmin = role === 'admin';
 
-  // Filters & Search State
+  const fetchClasses = async () => {
+    setIsLoading(true);
+    try {
+      const res = await ApiService.getClasses();
+      if (res.success && Array.isArray(res.data)) {
+        setClasses(res.data);
+      } else {
+        setClasses(getClasses());
+      }
+    } catch (e) {
+      console.error('Error fetching classes:', e);
+      setClasses(getClasses());
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchClasses();
+  }, []);
+
+  const refreshData = () => {
+    fetchClasses();
+  };
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [filterLevel, setFilterLevel] = useState<string>('all');
@@ -81,10 +107,6 @@ export const ClassesView: React.FC<ClassesViewProps> = ({ role, userName }) => {
     message: '',
     onConfirm: () => {}
   });
-
-  const refreshData = () => {
-    setClasses(getClasses());
-  };
 
   // Dynamic lists for filter dropdowns
   const availableLevels = useMemo(() => {
@@ -175,8 +197,9 @@ export const ClassesView: React.FC<ClassesViewProps> = ({ role, userName }) => {
     setIsFormOpen(true);
   };
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSaving) return;
     if (!formCode.trim() || !formName.trim()) {
       setAlertState({
         isOpen: true,
@@ -203,34 +226,50 @@ export const ClassesView: React.FC<ClassesViewProps> = ({ role, userName }) => {
       return;
     }
 
-    saveClass({
-      id: editingId || undefined,
-      code: formCode.trim().toUpperCase(),
-      name: formName.trim(),
-      level: formLevel,
-      major: formMajor,
-      homeroomTeacher: formHomeroomTeacher.trim(),
-      status: formStatus,
-      description: formDescription.trim()
-    });
+    setIsSaving(true);
+    try {
+      const res = await ApiService.saveClass({
+        id: editingId || undefined,
+        code: formCode.trim().toUpperCase(),
+        name: formName.trim(),
+        level: formLevel,
+        major: formMajor,
+        homeroomTeacher: formHomeroomTeacher.trim(),
+        status: formStatus,
+        description: formDescription.trim()
+      });
 
-    logActivity(
-      userName, 
-      role, 
-      editingId ? 'EDIT_KELAS' : 'TAMBAH_KELAS', 
-      `Kelas: ${formCode} - ${formName}`
-    );
-
-    setIsFormOpen(false);
-    refreshData();
-
-    setAlertState({
-      isOpen: true,
-      type: 'success',
-      title: 'Berhasil!',
-      message: `Data kelas ${formName} (${formCode}) berhasil disimpan.`,
-      onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-    });
+      if (res.success) {
+        logActivity(userName, role, editingId ? 'EDIT_KELAS' : 'TAMBAH_KELAS', `Kelas: ${formCode} - ${formName}`);
+        setIsFormOpen(false);
+        await fetchClasses();
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Berhasil!',
+          message: res.message || `Data kelas ${formName} (${formCode}) berhasil disimpan ke Google Spreadsheet.`,
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Menyimpan!',
+          message: res.message || 'Gagal menyimpan data kelas ke Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      }
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        type: 'error',
+        title: 'Terjadi Kesalahan!',
+        message: err.message || 'Gagal terhubung ke backend.',
+        onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleDelete = (item: ClassItem) => {
@@ -239,19 +278,42 @@ export const ClassesView: React.FC<ClassesViewProps> = ({ role, userName }) => {
       isOpen: true,
       type: 'warning',
       title: 'Hapus Kelas?',
-      message: `Apakah Anda yakin ingin menghapus kelas ${item.name} (${item.code})?`,
+      message: `Apakah Anda yakin ingin menghapus kelas ${item.name} (${item.code}) dari database Google Spreadsheet?`,
       showCancel: true,
-      onConfirm: () => {
-        deleteClass(item.id);
-        logActivity(userName, role, 'HAPUS_KELAS', `Kelas: ${item.name} (${item.code})`);
-        refreshData();
-        setAlertState({
-          isOpen: true,
-          type: 'success',
-          title: 'Terhapus!',
-          message: 'Data kelas berhasil dihapus.',
-          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-        });
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          const res = await ApiService.deleteClass(item.id);
+          if (res.success) {
+            logActivity(userName, role, 'HAPUS_KELAS', `Kelas: ${item.name} (${item.code})`);
+            await fetchClasses();
+            setAlertState({
+              isOpen: true,
+              type: 'success',
+              title: 'Terhapus!',
+              message: res.message || 'Data kelas berhasil dihapus dari Google Spreadsheet.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          } else {
+            setAlertState({
+              isOpen: true,
+              type: 'error',
+              title: 'Gagal Menghapus!',
+              message: res.message || 'Gagal menghapus kelas dari Google Apps Script.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          }
+        } catch (err: any) {
+          setAlertState({
+            isOpen: true,
+            type: 'error',
+            title: 'Kesalahan Sistem',
+            message: err.message || 'Gagal terhubung ke backend.',
+            onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+          });
+        } finally {
+          setIsLoading(false);
+        }
       }
     });
   };

@@ -145,6 +145,7 @@ export interface SystemSettings {
 
   // Tab 3: Pengaturan Poin
   pointThreshold: number; // Limit point e.g. 100
+  defaultPoints?: number;
   autoCalculatePoints: boolean;
   autoDisciplineStatus: boolean;
 
@@ -269,5 +270,36 @@ export interface PasswordResetRequest {
   diprosesOleh?: string;
   tanggalProses?: string;
   catatanAdmin?: string;
+}
+
+export interface SpreadsheetConfig {
+  spreadsheetId: string;
+  spreadsheetUrl: string;
+  spreadsheetName: string;
+  sheetCount: number;
+  status: 'Terhubung' | 'Tidak Terhubung';
+  connectedAt?: string;
+}
+
+export interface DriveFolderConfig {
+  folderId: string;
+  folderUrl: string;
+  folderName: string;
+  status: 'Terhubung' | 'Tidak Terhubung';
+  connectedAt?: string;
+}
+
+export interface BackupRecord {
+  id: string;
+  filename: string;
+  date: string;
+  time: string;
+  scope: string;
+  size: string;
+  createdByName: string;
+  downloadUrl?: string;
+  driveFileId?: string;
+  status: 'Sukses' | 'Gagal';
+  mode: 'manual' | 'otomatis';
 }
 

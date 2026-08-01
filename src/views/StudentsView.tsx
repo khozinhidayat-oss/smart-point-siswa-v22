@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { StudentPointSummary, UserRole, ClassItem } from '../types';
+import { StudentPointSummary, UserRole, ClassItem, MajorItem } from '../types';
 import { 
   getStudentPointSummaries, saveStudent, deleteStudent, importStudents, 
-  getClasses, getMajors, getTransactions, logActivity, getSettings 
+  getClasses, getMajors, getTransactions, logActivity, getSettings,
+  getDisciplineRuleByPoints
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { 
   Users, Plus, Search, Filter, Download, Upload, Edit3, Trash2, 
   Eye, X, AlertTriangle, Phone, MapPin, AlertOctagon,
@@ -47,9 +49,9 @@ export function getStudentLevelInfo(className: string | undefined | null, classe
 }
 
 export const StudentsView: React.FC<StudentsViewProps> = ({ role, userName }) => {
-  const [students, setStudents] = useState<StudentPointSummary[]>(getStudentPointSummaries());
-  const classes = getClasses();
-  const rawMajors = getMajors();
+  const [students, setStudents] = useState<StudentPointSummary[]>([]);
+  const [classes, setClasses] = useState<ClassItem[]>(getClasses());
+  const [rawMajors, setRawMajors] = useState<MajorItem[]>(getMajors());
   const settings = getSettings();
   const isAdmin = role === 'admin';
 
@@ -67,7 +69,53 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ role, userName }) =>
   
   // UI & Loading States
   const [isLoading, setIsLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [isFilterApplied, setIsFilterApplied] = useState(false);
+
+  const fetchStudents = async () => {
+    setIsLoading(true);
+    try {
+      const [stdRes, clsRes, mjrRes, trxRes] = await Promise.all([
+        ApiService.getStudents(),
+        ApiService.getClasses(),
+        ApiService.getMajors(),
+        ApiService.getTransactions()
+      ]);
+
+      if (clsRes.success && Array.isArray(clsRes.data)) setClasses(clsRes.data);
+      if (mjrRes.success && Array.isArray(mjrRes.data)) setRawMajors(mjrRes.data);
+
+      if (stdRes.success && Array.isArray(stdRes.data)) {
+        const trxs = (trxRes.success && Array.isArray(trxRes.data)) ? trxRes.data : [];
+        const summaries: StudentPointSummary[] = stdRes.data.map((student: any) => {
+          const studentTrx = trxs.filter((t: any) => t.studentId === student.id || t.studentNis === student.nis);
+          const totalPelanggaran = studentTrx.reduce((sum: number, t: any) => sum + (Number(t.points) || 0), 0);
+          const ruleInfo = getDisciplineRuleByPoints(totalPelanggaran);
+          return {
+            ...student,
+            disciplineStatus: ruleInfo.status,
+            warningLevel: ruleInfo.warningLevel,
+            followUpAction: ruleInfo.followUp,
+            totalPelanggaran,
+            netPoints: totalPelanggaran,
+            exceedsThreshold: totalPelanggaran >= (settings.pointThreshold || settings.defaultPoints || 100)
+          };
+        });
+        setStudents(summaries);
+      } else {
+        setStudents(getStudentPointSummaries());
+      }
+    } catch (err) {
+      console.error('Error fetching students:', err);
+      setStudents(getStudentPointSummaries());
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchStudents();
+  }, []);
 
   // Modal States
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -329,33 +377,55 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ role, userName }) =>
     setIsFormOpen(true);
   };
 
-  const handleSaveStudent = (e: React.FormEvent) => {
+  const handleSaveStudent = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.nis.trim() || !formData.name.trim()) return;
+    if (isSaving || !formData.nis.trim() || !formData.name.trim()) return;
 
-    saveStudent({
-      id: editingId || undefined,
-      nis: formData.nis.trim(),
-      name: formData.name.trim(),
-      gender: formData.gender,
-      className: formData.className,
-      majorName: formData.majorName,
-      address: formData.address.trim(),
-      parentPhone: formData.parentPhone.trim(),
-      status: formData.status
-    });
+    setIsSaving(true);
+    try {
+      const res = await ApiService.saveStudent({
+        id: editingId || undefined,
+        nis: formData.nis.trim(),
+        name: formData.name.trim(),
+        gender: formData.gender,
+        className: formData.className,
+        majorName: formData.majorName,
+        address: formData.address.trim(),
+        parentPhone: formData.parentPhone.trim(),
+        status: formData.status
+      });
 
-    logActivity(userName, role, editingId ? 'EDIT_SISWA' : 'TAMBAH_SISWA', `Siswa: ${formData.name}`);
-    setIsFormOpen(false);
-    setStudents(getStudentPointSummaries());
-
-    setAlertState({
-      isOpen: true,
-      type: 'success',
-      title: 'Berhasil Disimpan!',
-      message: `Data siswa ${formData.name} berhasil disimpan.`,
-      onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-    });
+      if (res.success) {
+        logActivity(userName, role, editingId ? 'EDIT_SISWA' : 'TAMBAH_SISWA', `Siswa: ${formData.name}`);
+        setIsFormOpen(false);
+        await fetchStudents();
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Berhasil Disimpan!',
+          message: res.message || `Data siswa ${formData.name} berhasil disimpan ke database Google Spreadsheet.`,
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Menyimpan!',
+          message: res.message || 'Gagal menyimpan data siswa ke backend Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      }
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        type: 'error',
+        title: 'Terjadi Kesalahan!',
+        message: err.message || 'Kesalahan jaringan atau server saat menyimpan data.',
+        onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleDeleteStudent = (student: StudentPointSummary) => {
@@ -363,19 +433,42 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ role, userName }) =>
       isOpen: true,
       type: 'warning',
       title: 'Hapus Data Siswa?',
-      message: `Apakah Anda yakin ingin menghapus siswa ${student.name} (NIS: ${student.nis})?`,
+      message: `Apakah Anda yakin ingin menghapus siswa ${student.name} (NIS: ${student.nis}) dari database Google Spreadsheet?`,
       showCancel: true,
-      onConfirm: () => {
-        deleteStudent(student.id);
-        logActivity(userName, role, 'HAPUS_SISWA', `Menghapus siswa: ${student.name}`);
-        setStudents(getStudentPointSummaries());
-        setAlertState({
-          isOpen: true,
-          type: 'success',
-          title: 'Terhapus!',
-          message: 'Data siswa telah berhasil dihapus.',
-          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-        });
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          const res = await ApiService.deleteStudent(student.id);
+          if (res.success) {
+            logActivity(userName, role, 'HAPUS_SISWA', `Menghapus siswa: ${student.name}`);
+            await fetchStudents();
+            setAlertState({
+              isOpen: true,
+              type: 'success',
+              title: 'Terhapus!',
+              message: res.message || 'Data siswa telah berhasil dihapus dari Google Spreadsheet.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          } else {
+            setAlertState({
+              isOpen: true,
+              type: 'error',
+              title: 'Gagal Menghapus!',
+              message: res.message || 'Gagal menghapus data siswa dari Google Apps Script.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          }
+        } catch (err: any) {
+          setAlertState({
+            isOpen: true,
+            type: 'error',
+            title: 'Kesalahan Sistem',
+            message: err.message || 'Gagal terhubung ke backend.',
+            onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+          });
+        } finally {
+          setIsLoading(false);
+        }
       }
     });
   };
@@ -1211,9 +1304,17 @@ export const StudentsView: React.FC<StudentsViewProps> = ({ role, userName }) =>
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-600/30 hover:bg-blue-700"
+                  disabled={isSaving}
+                  className="px-5 py-2 bg-blue-600 text-white font-bold rounded-xl shadow-lg shadow-blue-600/30 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                 >
-                  Simpan Siswa
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Menyimpan...</span>
+                    </>
+                  ) : (
+                    <span>Simpan Siswa</span>
+                  )}
                 </button>
               </div>
             </form>

@@ -7,6 +7,7 @@ import {
   disableMaintenanceMode, 
   getMaintenanceHistory 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { SweetAlertModal, AlertType } from '../components/SweetAlertModal';
 import { MaintenancePage } from '../components/MaintenancePage';
 import { 
@@ -117,16 +118,22 @@ export const MaintenanceConfigView: React.FC<MaintenanceConfigViewProps> = ({
   // Save Settings
   const handleSaveConfig = () => {
     setIsSaving(true);
-    setTimeout(() => {
-      const saved = saveMaintenanceSettings(formData, userName);
+    ApiService.setMaintenanceMode(formData.status === 'Aktif', formData, userName, role).then(res => {
       setIsSaving(false);
-      setFormData(saved);
-      showAlert(
-        'success',
-        'Konfigurasi Disimpan!',
-        'Pengaturan Maintenance Mode berhasil diperbarui dan disinkronkan dengan database.'
-      );
-    }, 400);
+      if (res.success) {
+        saveMaintenanceSettings(formData, userName);
+        showAlert(
+          'success',
+          'Konfigurasi Disimpan!',
+          res.message || 'Pengaturan Maintenance Mode berhasil diperbarui dan disinkronkan dengan Google Spreadsheet.'
+        );
+      } else {
+        showAlert('error', 'Gagal Menyimpan', res.message || 'Gagal menyimpan konfigurasi ke Google Apps Script.');
+      }
+    }).catch(err => {
+      setIsSaving(false);
+      showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+    });
   };
 
   // Enable Maintenance Mode
@@ -139,15 +146,27 @@ export const MaintenanceConfigView: React.FC<MaintenanceConfigViewProps> = ({
       `• Jadwal Mulai: ${formData.startTime}\n` +
       `• Estimasi Selesai: ${formData.endTime || 'Manual'}\n\n` +
       `Pengguna yang sedang login akan diarahkan ke Halaman Pemeliharaan.`,
-      () => {
-        const updated = enableMaintenanceMode(formData, userName, role);
-        setFormData(updated);
-        setHistoryItems(getMaintenanceHistory());
-        showAlert(
-          'success',
-          'Maintenance Mode Aktif!',
-          'Aplikasi kini dalam mode pemeliharaan. Hanya Administrator yang dapat mengakses sistem.'
-        );
+      async () => {
+        setIsSaving(true);
+        try {
+          const res = await ApiService.setMaintenanceMode(true, { ...formData, status: 'Aktif' }, userName, role);
+          if (res.success) {
+            const updated = enableMaintenanceMode(formData, userName, role);
+            setFormData(updated);
+            setHistoryItems(getMaintenanceHistory());
+            showAlert(
+              'success',
+              'Maintenance Mode Aktif!',
+              res.message || 'Aplikasi kini dalam mode pemeliharaan di Google Spreadsheet.'
+            );
+          } else {
+            showAlert('error', 'Gagal Mengaktifkan Mode', res.message || 'Gagal mengubah status di Google Apps Script.');
+          }
+        } catch (err: any) {
+          showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+        } finally {
+          setIsSaving(false);
+        }
       },
       true,
       'Ya, Aktifkan Maintenance Mode',
@@ -161,15 +180,27 @@ export const MaintenanceConfigView: React.FC<MaintenanceConfigViewProps> = ({
       'info',
       'Nonaktifkan Maintenance Mode?',
       'Apakah Anda yakin ingin mematikan Maintenance Mode dan mengembalikan akses normal untuk seluruh pengguna?',
-      () => {
-        const updated = disableMaintenanceMode(userName, role);
-        setFormData(updated);
-        setHistoryItems(getMaintenanceHistory());
-        showAlert(
-          'success',
-          'Aplikasi Kembali Normal!',
-          'Maintenance Mode berhasil dimatikan. Seluruh pengguna dapat kembali mengakses aplikasi.'
-        );
+      async () => {
+        setIsSaving(true);
+        try {
+          const res = await ApiService.setMaintenanceMode(false, { ...formData, status: 'Nonaktif' }, userName, role);
+          if (res.success) {
+            const updated = disableMaintenanceMode(userName, role);
+            setFormData(updated);
+            setHistoryItems(getMaintenanceHistory());
+            showAlert(
+              'success',
+              'Aplikasi Kembali Normal!',
+              res.message || 'Maintenance Mode berhasil dimatikan di Google Spreadsheet.'
+            );
+          } else {
+            showAlert('error', 'Gagal Mematikan Mode', res.message || 'Gagal mengubah status di Google Apps Script.');
+          }
+        } catch (err: any) {
+          showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+        } finally {
+          setIsSaving(false);
+        }
       },
       true,
       'Ya, Matikan Maintenance Mode',

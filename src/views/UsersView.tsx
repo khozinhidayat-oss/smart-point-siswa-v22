@@ -1,9 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { User, UserRole } from '../types';
 import { 
   getUsers, saveUser, resetUserPassword, changeUserStatus, softDeleteUser, 
   hashPassword, logActivity 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { 
   Users, UserPlus, Search, Filter, RefreshCw, Download, Edit3, Key, 
   Trash2, ShieldAlert, CheckCircle2, XCircle, AlertCircle, Eye, 
@@ -23,7 +24,9 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
   const isAdmin = role === 'admin';
 
   // Local States
-  const [usersList, setUsersList] = useState<User[]>(getUsers());
+  const [usersList, setUsersList] = useState<User[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterRole, setFilterRole] = useState<'ALL' | 'admin' | 'kesiswaan'>('ALL');
   const [filterStatus, setFilterStatus] = useState<'ALL' | 'Aktif' | 'Nonaktif' | 'Dihapus'>('ALL');
@@ -91,9 +94,30 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
     message: ''
   });
 
+  const fetchUsersData = async () => {
+    setIsLoading(true);
+    try {
+      const res = await ApiService.getUsers();
+      if (res.success && Array.isArray(res.data)) {
+        setUsersList(res.data);
+      } else {
+        setUsersList(getUsers());
+      }
+    } catch (e) {
+      console.error('Error fetching users:', e);
+      setUsersList(getUsers());
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchUsersData();
+  }, []);
+
   // Reload Users List from storage
   const handleRefresh = () => {
-    setUsersList(getUsers());
+    fetchUsersData();
   };
 
   // Close SweetAlert
@@ -252,46 +276,54 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
       return;
     }
 
-    // 2. Hash password & Save
-    const passwordHashValue = hashPassword(addForm.password);
-    const newUser = saveUser({
+    // 2. Hash password & Save via REST API
+    setIsSaving(true);
+    ApiService.saveUser({
       name: addForm.name.trim(),
       nipNik: addForm.nipNik.trim() || '-',
       email: addForm.email.trim().toLowerCase(),
       username: addForm.username.trim(),
-      passwordHash: passwordHashValue,
+      passwordHash: hashPassword(addForm.password),
       role: addForm.role,
       phone: addForm.phone.trim() || '-',
       status: addForm.status,
       createdBy: userName
+    }).then(async res => {
+      setIsSaving(false);
+      if (res.success) {
+        logActivity(
+          userName,
+          role,
+          'TAMBAH_USER',
+          `Menambahkan pengguna baru: ${addForm.name} (${addForm.username}) dengan role ${addForm.role}`,
+          addForm.email,
+          'Kelola User'
+        );
+
+        await fetchUsersData();
+        setIsAddModalOpen(false);
+
+        // Reset Form
+        setAddForm({
+          name: '',
+          nipNik: '',
+          email: '',
+          username: '',
+          password: '',
+          confirmPassword: '',
+          role: 'kesiswaan',
+          phone: '',
+          status: 'Aktif'
+        });
+
+        showAlert('success', 'User Berhasil Ditambahkan', res.message || `Akun untuk ${addForm.name} telah berhasil dibuat ke Google Spreadsheet.`);
+      } else {
+        showAlert('error', 'Gagal Menambahkan User', res.message || 'Gagal menyimpan user ke Google Apps Script.');
+      }
+    }).catch(err => {
+      setIsSaving(false);
+      showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
     });
-
-    logActivity(
-      userName,
-      role,
-      'TAMBAH_USER',
-      `Menambahkan pengguna baru: ${newUser.name} (${newUser.username}) dengan role ${newUser.role}`,
-      addForm.email,
-      'Kelola User'
-    );
-
-    setUsersList(getUsers());
-    setIsAddModalOpen(false);
-
-    // Reset Form
-    setAddForm({
-      name: '',
-      nipNik: '',
-      email: '',
-      username: '',
-      password: '',
-      confirmPassword: '',
-      role: 'kesiswaan',
-      phone: '',
-      status: 'Aktif'
-    });
-
-    showAlert('success', 'User Berhasil Ditambahkan', `Akun untuk ${newUser.name} telah berhasil dibuat dan aktif.`);
   };
 
   // Open Edit Modal
@@ -350,7 +382,8 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
       }
     }
 
-    saveUser({
+    setIsSaving(true);
+    ApiService.saveUser({
       id: editForm.id,
       name: editForm.name.trim(),
       nipNik: editForm.nipNik.trim() || '-',
@@ -361,20 +394,28 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
       status: editForm.status,
       passwordHash: selectedUser?.passwordHash || hashPassword('default123'),
       updatedBy: userName
+    }).then(async res => {
+      setIsSaving(false);
+      if (res.success) {
+        logActivity(
+          userName,
+          role,
+          'EDIT_USER',
+          `Memperbarui data pengguna ${editForm.name} (Role: ${editForm.role}, Status: ${editForm.status})`,
+          editForm.email,
+          'Kelola User'
+        );
+
+        await fetchUsersData();
+        setIsEditModalOpen(false);
+        showAlert('success', 'Perubahan Disimpan', res.message || `Data pengguna ${editForm.name} berhasil diperbarui.`);
+      } else {
+        showAlert('error', 'Gagal Memperbarui User', res.message || 'Gagal memperbarui user di Google Apps Script.');
+      }
+    }).catch(err => {
+      setIsSaving(false);
+      showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
     });
-
-    logActivity(
-      userName,
-      role,
-      'EDIT_USER',
-      `Memperbarui data pengguna ${editForm.name} (Role: ${editForm.role}, Status: ${editForm.status})`,
-      editForm.email,
-      'Kelola User'
-    );
-
-    setUsersList(getUsers());
-    setIsEditModalOpen(false);
-    showAlert('success', 'Perubahan Disimpan', `Data pengguna ${editForm.name} berhasil diperbarui.`);
   };
 
   // Open Reset Password Modal
@@ -422,22 +463,37 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
       'warning',
       'Konfirmasi Reset Password',
       `Apakah Anda yakin ingin mereset password untuk pengguna "${resetPassForm.userName}"?`,
-      () => {
-        const hashed = hashPassword(resetPassForm.newPassword);
-        resetUserPassword(resetPassForm.userId, hashed);
+      async () => {
+        setIsSaving(true);
+        try {
+          const res = await ApiService.saveUser({
+            id: resetPassForm.userId,
+            name: resetPassForm.userName,
+            passwordHash: hashPassword(resetPassForm.newPassword),
+            updatedBy: userName
+          });
 
-        logActivity(
-          userName,
-          role,
-          'RESET_PASSWORD_USER',
-          `Mereset password untuk user: ${resetPassForm.userName}`,
-          selectedUser?.email,
-          'Kelola User'
-        );
+          if (res.success) {
+            logActivity(
+              userName,
+              role,
+              'RESET_PASSWORD_USER',
+              `Mereset password untuk user: ${resetPassForm.userName}`,
+              selectedUser?.email,
+              'Kelola User'
+            );
 
-        setUsersList(getUsers());
-        setIsResetModalOpen(false);
-        showAlert('success', 'Reset Password Berhasil', `Password untuk ${resetPassForm.userName} telah berhasil diperbarui.`);
+            await fetchUsersData();
+            setIsResetModalOpen(false);
+            showAlert('success', 'Reset Password Berhasil', res.message || `Password untuk ${resetPassForm.userName} telah berhasil diperbarui.`);
+          } else {
+            showAlert('error', 'Gagal Reset Password', res.message || 'Gagal mengubah password di Google Apps Script.');
+          }
+        } catch (err: any) {
+          showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+        } finally {
+          setIsSaving(false);
+        }
       },
       true,
       'Ya, Reset Password'
@@ -458,18 +514,36 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
       'warning',
       title,
       msg,
-      () => {
-        changeUserStatus(user.id, nextStatus);
-        logActivity(
-          userName,
-          role,
-          'UBAH_STATUS_USER',
-          `Mengubah status user ${user.name} menjadi ${nextStatus}`,
-          user.email,
-          'Kelola User'
-        );
-        setUsersList(getUsers());
-        showAlert('success', 'Status Berhasil Diubah', `Pengguna "${user.name}" sekarang berstatus ${nextStatus}.`);
+      async () => {
+        setIsSaving(true);
+        try {
+          const res = await ApiService.saveUser({
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            status: nextStatus,
+            updatedBy: userName
+          });
+
+          if (res.success) {
+            logActivity(
+              userName,
+              role,
+              'UBAH_STATUS_USER',
+              `Mengubah status user ${user.name} menjadi ${nextStatus}`,
+              user.email,
+              'Kelola User'
+            );
+            await fetchUsersData();
+            showAlert('success', 'Status Berhasil Diubah', res.message || `Pengguna "${user.name}" sekarang berstatus ${nextStatus}.`);
+          } else {
+            showAlert('error', 'Gagal Mengubah Status', res.message || 'Gagal mengubah status di Google Apps Script.');
+          }
+        } catch (err: any) {
+          showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+        } finally {
+          setIsSaving(false);
+        }
       },
       true,
       currentActive ? 'Ya, Nonaktifkan' : 'Ya, Aktifkan'
@@ -482,18 +556,29 @@ export const UsersView: React.FC<UsersViewProps> = ({ role, userName, onNavigate
       'error',
       'Konfirmasi Hapus User (Soft Delete)',
       `Data pengguna "${user.name}" akan ditandai sebagai 'Dihapus'. Data tidak benar-benar hilang dari spreadsheet untuk kebutuhan audit log. Lanjutkan?`,
-      () => {
-        softDeleteUser(user.id, userName);
-        logActivity(
-          userName,
-          role,
-          'HAPUS_USER_SOFT_DELETE',
-          `Menghapus pengguna (soft delete): ${user.name} (${user.email})`,
-          user.email,
-          'Kelola User'
-        );
-        setUsersList(getUsers());
-        showAlert('success', 'Pengguna Dihapus', `Akun "${user.name}" berhasil ditandai sebagai Dihapus (Soft Delete).`);
+      async () => {
+        setIsLoading(true);
+        try {
+          const res = await ApiService.deleteUser(user.id);
+          if (res.success) {
+            logActivity(
+              userName,
+              role,
+              'HAPUS_USER_SOFT_DELETE',
+              `Menghapus pengguna (soft delete): ${user.name} (${user.email})`,
+              user.email,
+              'Kelola User'
+            );
+            await fetchUsersData();
+            showAlert('success', 'Pengguna Dihapus', res.message || `Akun "${user.name}" berhasil ditandai sebagai Dihapus dari Google Spreadsheet.`);
+          } else {
+            showAlert('error', 'Gagal Menghapus User', res.message || 'Gagal menghapus user di Google Apps Script.');
+          }
+        } catch (err: any) {
+          showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+        } finally {
+          setIsLoading(false);
+        }
       },
       true,
       'Ya, Hapus Pengguna'

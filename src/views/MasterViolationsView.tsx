@@ -1,9 +1,10 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { UserRole, MasterViolation } from '../types';
 import { 
   getMasterViolations, saveMasterViolation, deleteMasterViolation, 
   saveMasterViolationsBatch, logActivity 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { 
   AlertOctagon, Plus, Edit3, Trash2, X, Search, FileSpreadsheet, 
   Upload, Download, RefreshCw, FileText, CheckCircle2, AlertCircle, 
@@ -32,8 +33,35 @@ interface ParsedImportRow {
 }
 
 export const MasterViolationsView: React.FC<MasterViolationsViewProps> = ({ role, userName }) => {
-  const [violations, setViolations] = useState<MasterViolation[]>(getMasterViolations());
+  const [violations, setViolations] = useState<MasterViolation[]>([]);
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
   const isAdmin = role === 'admin';
+
+  const fetchViolations = async () => {
+    setIsLoading(true);
+    try {
+      const res = await ApiService.getViolations();
+      if (res.success && Array.isArray(res.data)) {
+        setViolations(res.data);
+      } else {
+        setViolations(getMasterViolations());
+      }
+    } catch (e) {
+      console.error('Error fetching violations:', e);
+      setViolations(getMasterViolations());
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchViolations();
+  }, []);
+
+  const refreshData = () => {
+    fetchViolations();
+  };
 
   // Table Filters & Pagination State
   const [search, setSearch] = useState('');
@@ -85,11 +113,6 @@ export const MasterViolationsView: React.FC<MasterViolationsViewProps> = ({ role
     message: '',
     onConfirm: () => {}
   });
-
-  const refreshData = () => {
-    const list = getMasterViolations();
-    setViolations(list);
-  };
 
   // Categories list for filter dropdown
   const categoriesList = useMemo(() => {
@@ -195,37 +218,58 @@ export const MasterViolationsView: React.FC<MasterViolationsViewProps> = ({ role
     setIsFormOpen(true);
   };
 
-  const handleSaveForm = (e: React.FormEvent) => {
+  const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim() || !category.trim()) return;
+    if (isSaving || !name.trim() || !category.trim()) return;
 
-    const saved = saveMasterViolation({
-      id: editingId || undefined,
-      code: code.trim().toUpperCase() || undefined,
-      category: category.trim(),
-      name: name.trim(),
-      points: Number(points) || 1,
-      action: action.trim() || 'Teguran Lisan',
-      status
-    });
+    setIsSaving(true);
+    try {
+      const res = await ApiService.saveViolation({
+        id: editingId || undefined,
+        code: code.trim().toUpperCase() || undefined,
+        category: category.trim(),
+        name: name.trim(),
+        points: Number(points) || 1,
+        action: action.trim() || 'Teguran Lisan',
+        status
+      });
 
-    logActivity(
-      userName, 
-      role, 
-      editingId ? 'EDIT_MASTER_PELANGGARAN' : 'TAMBAH_MASTER_PELANGGARAN', 
-      `Master: ${saved.code || ''} - ${saved.name} (${saved.points} Poin)`
-    );
-
-    setIsFormOpen(false);
-    refreshData();
-
-    setAlertState({
-      isOpen: true,
-      type: 'success',
-      title: 'Berhasil Disimpan!',
-      message: `Data master pelanggaran "${saved.name}" telah berhasil disimpan.`,
-      onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-    });
+      if (res.success) {
+        logActivity(
+          userName, 
+          role, 
+          editingId ? 'EDIT_MASTER_PELANGGARAN' : 'TAMBAH_MASTER_PELANGGARAN', 
+          `Master: ${code || ''} - ${name} (${points} Poin)`
+        );
+        setIsFormOpen(false);
+        await fetchViolations();
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Berhasil Disimpan!',
+          message: res.message || `Data master pelanggaran "${name}" telah berhasil disimpan ke Google Spreadsheet.`,
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Menyimpan!',
+          message: res.message || 'Gagal menyimpan master pelanggaran ke Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      }
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        type: 'error',
+        title: 'Kesalahan Sistem',
+        message: err.message || 'Gagal terhubung ke backend.',
+        onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleDelete = (v: MasterViolation) => {
@@ -233,19 +277,42 @@ export const MasterViolationsView: React.FC<MasterViolationsViewProps> = ({ role
       isOpen: true,
       type: 'warning',
       title: 'Hapus Pelanggaran?',
-      message: `Apakah Anda yakin ingin menghapus master pelanggaran "${v.name}" (${v.code || '-'})?`,
+      message: `Apakah Anda yakin ingin menghapus master pelanggaran "${v.name}" (${v.code || '-'}) dari database Google Spreadsheet?`,
       showCancel: true,
-      onConfirm: () => {
-        deleteMasterViolation(v.id);
-        logActivity(userName, role, 'HAPUS_MASTER_PELANGGARAN', `Master: ${v.code || ''} - ${v.name}`);
-        refreshData();
-        setAlertState({
-          isOpen: true,
-          type: 'success',
-          title: 'Terhapus!',
-          message: 'Master pelanggaran berhasil dihapus.',
-          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-        });
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          const res = await ApiService.deleteViolation(v.id);
+          if (res.success) {
+            logActivity(userName, role, 'HAPUS_MASTER_PELANGGARAN', `Master: ${v.code || ''} - ${v.name}`);
+            await fetchViolations();
+            setAlertState({
+              isOpen: true,
+              type: 'success',
+              title: 'Terhapus!',
+              message: res.message || 'Master pelanggaran berhasil dihapus dari Google Spreadsheet.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          } else {
+            setAlertState({
+              isOpen: true,
+              type: 'error',
+              title: 'Gagal Menghapus!',
+              message: res.message || 'Gagal menghapus master pelanggaran dari Google Apps Script.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          }
+        } catch (err: any) {
+          setAlertState({
+            isOpen: true,
+            type: 'error',
+            title: 'Kesalahan Sistem',
+            message: err.message || 'Gagal terhubung ke backend.',
+            onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+          });
+        } finally {
+          setIsLoading(false);
+        }
       }
     });
   };

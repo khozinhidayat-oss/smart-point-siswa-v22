@@ -8,6 +8,7 @@ import {
   rollbackLastPromotion, 
   getNextAcademicYear 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { SweetAlertModal, AlertType } from '../components/SweetAlertModal';
 import { 
   ShieldAlert, TrendingUp, RefreshCw, Play, RotateCcw, 
@@ -187,28 +188,35 @@ export const ClassPromotionView: React.FC<ClassPromotionViewProps> = ({
           });
         }, 150);
 
-        setTimeout(() => {
+        setTimeout(async () => {
           clearInterval(interval);
           setProgressPercent(100);
 
-          setTimeout(() => {
-            const res = executeClassPromotion(previewItems, oldAcademicYear, newAcademicYear, userName);
+          try {
+            const apiRes = await ApiService.executePromotion(previewItems, oldAcademicYear, newAcademicYear, userName);
             setIsProcessing(false);
             setProgressPercent(0);
 
-            if (res.success) {
-              loadData();
+            if (apiRes.success) {
+              const resData = apiRes.data || {};
+              await loadData();
               showAlert(
                 'success',
                 'Kenaikan Kelas Berhasil!',
-                `Proses Kenaikan Kelas Massal selesai!\n\n` +
-                `• Total Diproses: ${res.totalProcessed} siswa\n` +
-                `• Berhasil Naik Kelas: ${res.totalPromoted} siswa\n` +
-                `• Berhasil Lulus/Alumni: ${res.totalGraduated} siswa\n` +
+                `Proses Kenaikan Kelas Massal selesai di Google Spreadsheet!\n\n` +
+                `• Total Diproses: ${resData.totalProcessed || previewItems.length} siswa\n` +
+                `• Berhasil Naik Kelas: ${resData.totalPromoted || 0} siswa\n` +
+                `• Berhasil Lulus/Alumni: ${resData.totalGraduated || 0} siswa\n` +
                 `• Tahun Ajaran Aktif baru: ${newAcademicYear}`
               );
+            } else {
+              showAlert('error', 'Gagal Kenaikan Kelas', apiRes.message || 'Gagal memproses kenaikan kelas di Google Apps Script.');
             }
-          }, 300);
+          } catch (err: any) {
+            setIsProcessing(false);
+            setProgressPercent(0);
+            showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+          }
         }, 1000);
       },
       true,
@@ -236,13 +244,20 @@ export const ClassPromotionView: React.FC<ClassPromotionViewProps> = ({
       `• Jumlah Siswa Terdampak: ${batchItems.length} siswa\n` +
       `• Mengembalikan ke Tahun Ajaran: ${batchItems[0]?.oldAcademicYear || 'Sebelumnya'}\n\n` +
       `Tindakan ini akan mengembalikan data kelas dan status seluruh siswa pada batch terakhir!`,
-      () => {
-        const res = rollbackLastPromotion(userName, role);
-        if (res.success) {
-          loadData();
-          showAlert('success', 'Rollback Berhasil!', res.message);
-        } else {
-          showAlert('error', 'Gagal Rollback', res.message);
+      async () => {
+        setIsProcessing(true);
+        try {
+          const apiRes = await ApiService.rollbackPromotion(userName, role);
+          if (apiRes.success) {
+            await loadData();
+            showAlert('success', 'Rollback Berhasil!', apiRes.message || 'Proses kenaikan kelas berhasil dibatalkan.');
+          } else {
+            showAlert('error', 'Gagal Rollback', apiRes.message || 'Gagal melakukan rollback di Google Apps Script.');
+          }
+        } catch (err: any) {
+          showAlert('error', 'Kesalahan Sistem', err.message || 'Gagal terhubung ke backend.');
+        } finally {
+          setIsProcessing(false);
         }
       },
       true,

@@ -1,11 +1,12 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import * as XLSX from 'xlsx';
 import { UserRole, Transaction, Student, ClassItem, MasterViolation, User } from '../types';
 import { 
-  getStudents, getMasterViolations, saveTransaction, deleteTransaction, 
+  getStudents, getMasterViolations, addTransaction, deleteTransaction, 
   logActivity, getStudentPointSummaries, getTransactions, getClasses, 
   getMajors, getSettings, getSessionUser 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { 
   AlertOctagon, Save, Search, Filter, RotateCcw, X, Edit3, Trash2, 
   FileSpreadsheet, Printer, Download, CheckCircle, AlertTriangle, 
@@ -99,8 +100,32 @@ export const TransactionPelanggaranView: React.FC<TransactionPelanggaranViewProp
     onConfirm: () => {}
   });
 
+  const [isLoading, setIsLoading] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+
+  const fetchTransactionsData = async () => {
+    setIsLoading(true);
+    try {
+      const res = await ApiService.getTransactions();
+      if (res.success && Array.isArray(res.data)) {
+        setHistoryTransactions(res.data.filter((t: any) => t.type === 'pelanggaran'));
+      } else {
+        setHistoryTransactions(getTransactions().filter(t => t.type === 'pelanggaran'));
+      }
+    } catch (e) {
+      console.error('Error fetching transactions:', e);
+      setHistoryTransactions(getTransactions().filter(t => t.type === 'pelanggaran'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchTransactionsData();
+  }, []);
+
   const refreshData = () => {
-    setHistoryTransactions(getTransactions().filter(t => t.type === 'pelanggaran'));
+    fetchTransactionsData();
   };
 
   // --- CASCADING DROPDOWNS LOGIC ---
@@ -208,7 +233,7 @@ export const TransactionPelanggaranView: React.FC<TransactionPelanggaranViewProp
   };
 
   // FORM SUBMISSION & VALIDATION
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
     // Validations
@@ -308,54 +333,76 @@ export const TransactionPelanggaranView: React.FC<TransactionPelanggaranViewProp
       return;
     }
 
-    // Save transaction
-    saveTransaction({
-      type: 'pelanggaran',
-      date,
-      time,
-      studentId: selectedStudent.id,
-      studentNis: selectedStudent.nis,
-      studentName: selectedStudent.name,
-      className: selectedStudent.className,
-      majorName: selectedStudent.majorName,
-      level: selectedLevel,
-      itemCategory: selectedViolation.category,
-      itemName: selectedViolation.name,
-      itemId: selectedViolation.id,
-      points: selectedViolation.points,
-      officerName: activeUser.name,
-      officerEmail: activeUser.email || 'petugas@sekolah.sch.id',
-      officerRole: activeUser.role,
-      officerUserId: activeUser.id,
-      notes: notes.trim()
-    });
+    // Save transaction via REST API
+    setIsSaving(true);
+    try {
+      const res = await ApiService.addTransaction({
+        type: 'pelanggaran',
+        date,
+        time,
+        studentId: selectedStudent.id,
+        studentNis: selectedStudent.nis,
+        studentName: selectedStudent.name,
+        className: selectedStudent.className,
+        majorName: selectedStudent.majorName,
+        level: selectedLevel,
+        itemCategory: selectedViolation.category,
+        itemName: selectedViolation.name,
+        itemId: selectedViolation.id,
+        points: selectedViolation.points,
+        officerName: activeUser.name,
+        officerEmail: activeUser.email || 'petugas@sekolah.sch.id',
+        officerRole: activeUser.role,
+        officerUserId: activeUser.id,
+        notes: notes.trim()
+      });
 
-    logActivity(
-      activeUser.name,
-      activeUser.role,
-      'CATAT_PELANGGARAN',
-      `Siswa: ${selectedStudent.name} (${selectedStudent.className}) - ${selectedViolation.name} (+${selectedViolation.points} Poin)`,
-      activeUser.email,
-      'Input Pelanggaran'
-    );
+      if (res.success) {
+        logActivity(
+          activeUser.name,
+          activeUser.role,
+          'CATAT_PELANGGARAN',
+          `Siswa: ${selectedStudent.name} (${selectedStudent.className}) - ${selectedViolation.name} (+${selectedViolation.points} Poin)`,
+          activeUser.email,
+          'Input Pelanggaran'
+        );
 
-    const newNetPoints = selectedStudent.netPoints + selectedViolation.points;
+        const newNetPoints = selectedStudent.netPoints + selectedViolation.points;
+        await fetchTransactionsData();
 
-    refreshData();
-
-    setAlertState({
-      isOpen: true,
-      type: 'success',
-      title: 'Pelanggaran Disimpan!',
-      message: `Poin pelanggaran (+${selectedViolation.points}) berhasil dicatat untuk ${selectedStudent.name}.\n\nTotal poin bersih siswa sekarang: ${newNetPoints} Poin.`,
-      onConfirm: () => {
-        setAlertState(prev => ({ ...prev, isOpen: false }));
-        handleResetForm();
-        if (onSuccessNavigate) {
-          // Stay on view or navigate
-        }
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Pelanggaran Disimpan!',
+          message: res.message || `Poin pelanggaran (+${selectedViolation.points}) berhasil dicatat untuk ${selectedStudent.name}.\n\nTotal poin bersih siswa sekarang: ${newNetPoints} Poin.`,
+          onConfirm: () => {
+            setAlertState(prev => ({ ...prev, isOpen: false }));
+            handleResetForm();
+            if (onSuccessNavigate) {
+              // Stay on view or navigate
+            }
+          }
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Menyimpan!',
+          message: res.message || 'Gagal menyimpan transaksi ke Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
       }
-    });
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        type: 'error',
+        title: 'Kesalahan Sistem',
+        message: err.message || 'Gagal terhubung ke backend.',
+        onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // EDIT TRANSACTION HANDLERS
@@ -371,49 +418,72 @@ export const TransactionPelanggaranView: React.FC<TransactionPelanggaranViewProp
     setEditNotes(trx.notes || '');
   };
 
-  const handleSaveEdit = (e: React.FormEvent) => {
+  const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingTrx) return;
+    if (isSaving || !editingTrx) return;
 
     const matchedViolation = masterViolations.find(v => v.id === editViolationId);
     if (!matchedViolation) return;
 
-    saveTransaction({
-      id: editingTrx.id,
-      type: 'pelanggaran',
-      date: editDate,
-      time: editTime,
-      studentId: editingTrx.studentId,
-      studentNis: editingTrx.studentNis,
-      studentName: editingTrx.studentName,
-      className: editingTrx.className,
-      majorName: editingTrx.majorName,
-      level: editingTrx.level || 'X',
-      itemCategory: matchedViolation.category,
-      itemName: matchedViolation.name,
-      itemId: matchedViolation.id,
-      points: matchedViolation.points,
-      officerName: editOfficerName.trim() || userName,
-      notes: editNotes.trim()
-    });
+    setIsSaving(true);
+    try {
+      const res = await ApiService.addTransaction({
+        id: editingTrx.id,
+        type: 'pelanggaran',
+        date: editDate,
+        time: editTime,
+        studentId: editingTrx.studentId,
+        studentNis: editingTrx.studentNis,
+        studentName: editingTrx.studentName,
+        className: editingTrx.className,
+        majorName: editingTrx.majorName,
+        level: editingTrx.level || 'X',
+        itemCategory: matchedViolation.category,
+        itemName: matchedViolation.name,
+        itemId: matchedViolation.id,
+        points: matchedViolation.points,
+        officerName: editOfficerName.trim() || userName,
+        notes: editNotes.trim()
+      });
 
-    logActivity(
-      userName,
-      role,
-      'EDIT_PELANGGARAN',
-      `Edit Transaksi #${editingTrx.id} - Siswa: ${editingTrx.studentName}`
-    );
+      if (res.success) {
+        logActivity(
+          userName,
+          role,
+          'EDIT_PELANGGARAN',
+          `Edit Transaksi #${editingTrx.id} - Siswa: ${editingTrx.studentName}`
+        );
 
-    setEditingTrx(null);
-    refreshData();
+        setEditingTrx(null);
+        await fetchTransactionsData();
 
-    setAlertState({
-      isOpen: true,
-      type: 'success',
-      title: 'Berhasil Diperbarui',
-      message: 'Data transaksi pelanggaran berhasil diperbarui.',
-      onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-    });
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Berhasil Diperbarui',
+          message: res.message || 'Data transaksi pelanggaran berhasil diperbarui di Google Spreadsheet.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Memperbarui!',
+          message: res.message || 'Gagal memperbarui transaksi di Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      }
+    } catch (err: any) {
+      setAlertState({
+        isOpen: true,
+        type: 'error',
+        title: 'Kesalahan Sistem',
+        message: err.message || 'Gagal terhubung ke backend.',
+        onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+      });
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   // DELETE TRANSACTION HANDLER
@@ -424,24 +494,47 @@ export const TransactionPelanggaranView: React.FC<TransactionPelanggaranViewProp
       isOpen: true,
       type: 'warning',
       title: 'Hapus Transaksi Pelanggaran?',
-      message: `Apakah Anda yakin ingin menghapus data pelanggaran "${trx.itemName}" atas nama ${trx.studentName}? Point siswa akan otomatis dikurangi kembali.`,
+      message: `Apakah Anda yakin ingin menghapus data pelanggaran "${trx.itemName}" atas nama ${trx.studentName}? Point siswa akan otomatis dikurangi kembali dari Google Spreadsheet.`,
       showCancel: true,
-      onConfirm: () => {
-        deleteTransaction(trx.id);
-        logActivity(
-          userName,
-          role,
-          'HAPUS_PELANGGARAN',
-          `Hapus Transaksi: ${trx.studentName} - ${trx.itemName} (-${trx.points} Poin)`
-        );
-        refreshData();
-        setAlertState({
-          isOpen: true,
-          type: 'success',
-          title: 'Terhapus!',
-          message: 'Data transaksi pelanggaran berhasil dihapus.',
-          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
-        });
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          const res = await ApiService.deleteTransaction(trx.id);
+          if (res.success) {
+            logActivity(
+              userName,
+              role,
+              'HAPUS_PELANGGARAN',
+              `Hapus Transaksi: ${trx.studentName} - ${trx.itemName} (-${trx.points} Poin)`
+            );
+            await fetchTransactionsData();
+            setAlertState({
+              isOpen: true,
+              type: 'success',
+              title: 'Terhapus!',
+              message: res.message || 'Data transaksi pelanggaran berhasil dihapus dari Google Spreadsheet.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          } else {
+            setAlertState({
+              isOpen: true,
+              type: 'error',
+              title: 'Gagal Menghapus!',
+              message: res.message || 'Gagal menghapus transaksi dari Google Apps Script.',
+              onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+            });
+          }
+        } catch (err: any) {
+          setAlertState({
+            isOpen: true,
+            type: 'error',
+            title: 'Kesalahan Sistem',
+            message: err.message || 'Gagal terhubung ke backend.',
+            onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+          });
+        } finally {
+          setIsLoading(false);
+        }
       }
     });
   };

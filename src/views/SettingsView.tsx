@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { UserRole, SystemSettings, BackupHistoryItem } from '../types';
 import { 
   getSettings, saveSettings, getActivityLogs, getFullBackupData, 
   restoreFullBackupData, resetAllPoints, logActivity, getDISCIPLINE_RULES 
 } from '../utils/storage';
+import { ApiService } from '../services/api';
 import { 
   Building2, Calendar, ShieldAlert, Lock, Palette, Database, Info,
   Save, RotateCcw, Upload, Download, Check, X, AlertTriangle, Loader2,
@@ -24,6 +25,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ role, userName }) =>
   const [activeTab, setActiveTab] = useState<TabType>('profil');
   const [settings, setSettings] = useState<SystemSettings>(getSettings());
   const [isSaving, setIsSaving] = useState(false);
+
+  const fetchSettingsData = async () => {
+    try {
+      const res = await ApiService.getSettings();
+      if (res.success && res.data) {
+        setSettings(res.data);
+        if (res.data.schoolLogoUrl) setLogoPreview(res.data.schoolLogoUrl);
+        if (res.data.faviconUrl) setFaviconPreview(res.data.faviconUrl);
+      }
+    } catch (e) {
+      console.error('Error fetching settings:', e);
+    }
+  };
+
+  useEffect(() => {
+    fetchSettingsData();
+  }, []);
   const [logs] = useState(getActivityLogs());
 
   // Image Upload Previews
@@ -166,20 +184,36 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ role, userName }) =>
     }
 
     setIsSaving(true);
-
-    setTimeout(() => {
-      saveSettings(settings);
-      logActivity(userName, role, 'SIMPAN_SETTING_SISTEM', `Memperbarui konfigurasi sistem sekolah [Tahun: ${settings.academicYear}, Limit Poin: ${settings.pointThreshold}]`);
+    ApiService.saveSettings(settings).then(res => {
       setIsSaving(false);
-
+      if (res.success) {
+        logActivity(userName, role, 'SIMPAN_SETTING_SISTEM', `Memperbarui konfigurasi sistem sekolah [Tahun: ${settings.academicYear}, Limit Poin: ${settings.pointThreshold}]`);
+        setAlertState({
+          isOpen: true,
+          type: 'success',
+          title: 'Pengaturan Disimpan!',
+          message: res.message || 'Seluruh parameter konfigurasi aplikasi berhasil diperbarui dan disinkronkan ke Google Spreadsheet.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      } else {
+        setAlertState({
+          isOpen: true,
+          type: 'error',
+          title: 'Gagal Menyimpan!',
+          message: res.message || 'Gagal menyimpan pengaturan ke Google Apps Script.',
+          onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
+        });
+      }
+    }).catch(err => {
+      setIsSaving(false);
       setAlertState({
         isOpen: true,
-        type: 'success',
-        title: 'Pengaturan Disimpan!',
-        message: 'Seluruh parameter konfigurasi aplikasi berhasil diperbarui dan disinkronkan ke database.',
+        type: 'error',
+        title: 'Kesalahan Sistem',
+        message: err.message || 'Gagal terhubung ke backend.',
         onConfirm: () => setAlertState(prev => ({ ...prev, isOpen: false }))
       });
-    }, 400);
+    });
   };
 
   // Reset Settings to Default

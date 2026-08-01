@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
-import { UserRole } from '../types';
+import { UserRole, SpreadsheetConfig, DriveFolderConfig, BackupRecord } from '../types';
 import { 
-  getSpreadsheetConfig, saveSpreadsheetConfig, SpreadsheetConfig,
-  getDriveFolderConfig, saveDriveFolderConfig, DriveFolderConfig,
-  getBackupHistoryList, addBackupHistoryRecord, deleteBackupHistoryRecord, BackupRecord,
+  getSpreadsheetConfig, saveSpreadsheetConfig,
+  getDriveFolderConfig, saveDriveFolderConfig,
+  getBackupHistoryList, addBackupHistoryRecord, deleteBackupHistoryRecord,
   getFullBackupData, restoreFullBackupData, resetModuleData, logActivity
 } from '../utils/storage';
 import { 

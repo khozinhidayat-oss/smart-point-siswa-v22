@@ -4,9 +4,29 @@
 var Database = {
   getSpreadsheet: function() {
     try {
+      // 1. Coba ambil dari Script Properties dengan KUNCI 'SPREADSHEET_ID'
       var prop = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
-      if (prop) {
-        try { return SpreadsheetApp.openById(prop); } catch(e1) { console.error('Error opening SPREADSHEET_ID:', e1); }
+      
+      // 2. Jika di Script Properties kosong, gunakan fallback dari CONFIG.SPREADSHEET_ID
+      if ((!prop || String(prop).trim() === '') && typeof CONFIG !== 'undefined' && CONFIG.SPREADSHEET_ID) {
+        prop = CONFIG.SPREADSHEET_ID;
+      }
+      
+      if (prop && String(prop).trim() !== '') {
+        var cleanId = String(prop).trim().replace(/^["']|["']$/g, '');
+        // Extract ID jika yang dimasukkan adalah URL lengkap Google Sheets
+        var urlMatch = cleanId.match(/\/d\/([a-zA-Z0-9-_]+)/);
+        if (urlMatch && urlMatch[1]) {
+          cleanId = urlMatch[1];
+        }
+        try {
+          return SpreadsheetApp.openById(cleanId);
+        } catch(e1) {
+          console.error('Error opening SPREADSHEET_ID (' + cleanId + '):', e1);
+          Logger.log('Gagal membuka SPREADSHEET_ID dengan ID: "' + cleanId + '". Error: ' + e1.toString());
+        }
+      } else {
+        Logger.log('Properti SPREADSHEET_ID tidak ditemukan di Script Properties maupun CONFIG.');
       }
       try {
         var active = SpreadsheetApp.getActiveSpreadsheet();
